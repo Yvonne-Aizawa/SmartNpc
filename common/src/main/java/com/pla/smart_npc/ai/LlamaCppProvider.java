@@ -16,18 +16,29 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 
-/** Optional adapter for an administrator-managed loopback server. Never launches a process. */
+/** Optional adapter for an administrator-managed inference server. Never launches a process. */
 public final class LlamaCppProvider implements AiInferenceProvider {
     private final AiConfig config;
     private final HttpClient client;
     private final URI endpoint;
+    private final String token;
 
     public LlamaCppProvider(Path directory, AiConfig config) {
+        this(config, System::getenv);
+    }
+
+    LlamaCppProvider(AiConfig config, java.util.function.Function<String, String> environment) {
         config.validate();
         if (!config.externalRuntime) throw new IllegalArgumentException("HTTP provider requires explicit externalRuntime opt-in");
         this.config = config;
         this.endpoint = URI.create(config.endpoint);
-        // Numeric loopback + no proxy + no redirect prevents accidentally sending private context remotely.
+        token = config.bearerTokenEnv.isEmpty() ? null : environment.apply(config.bearerTokenEnv);
+        if (!config.bearerTokenEnv.isEmpty() && (token == null || token.isBlank())) {
+            throw new IllegalArgumentException("Configured bearer token environment variable is missing or empty");
+        }
+        if (token != null && !token.matches("[A-Za-z0-9._~+/-]+=*")) {
+            throw new IllegalArgumentException("Configured environment variable contains an invalid bearer token");
+        }
         this.client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).followRedirects(HttpClient.Redirect.NEVER).proxy(new ProxySelector() {
             @Override public List<Proxy> select(URI uri) { return List.of(Proxy.NO_PROXY); }
             @Override public void connectFailed(URI uri, SocketAddress address, IOException failure) {}
@@ -36,10 +47,10 @@ public final class LlamaCppProvider implements AiInferenceProvider {
 
     @Override
     public void start() throws Exception {
-        JsonArray models = JsonParser.parseString(send(HttpRequest.newBuilder(endpoint.resolve("/v1/models")).timeout(Duration.ofSeconds(2)).GET().build())).getAsJsonObject().getAsJsonArray("data");
+        JsonArray models = JsonParser.parseString(send(requestBuilder("/v1/models").timeout(Duration.ofSeconds(2)).GET().build())).getAsJsonObject().getAsJsonArray("data");
         boolean matches = false;
         for (var model : models) matches |= config.modelId.equals(model.getAsJsonObject().get("id").getAsString());
-        if (!matches) throw new IOException("External llama-server model alias differs from configured modelId");
+        if (!matches) throw new IOException("External server does not list the configured modelId");
         AiResponseDecoder.decode(generate(new AiRequest(java.util.UUID.randomUUID(), java.util.UUID.randomUUID(), null, "Return compact JSON. Say ready. Use NONE with null target/item and count 0.", "{\"allowed_actions\":[\"NONE\"]}", 0)));
     }
 
@@ -65,10 +76,16 @@ public final class LlamaCppProvider implements AiInferenceProvider {
         definition.add("schema", AiResponseDecoder.schema(request.contextJson()));
         format.add("json_schema", definition);
         body.add("response_format", format);
-        String raw = send(HttpRequest.newBuilder(endpoint.resolve("/v1/chat/completions")).timeout(Duration.ofSeconds(config.inferenceTimeoutSeconds)).header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8)).build());
+        String raw = send(requestBuilder("/v1/chat/completions").timeout(Duration.ofSeconds(config.inferenceTimeoutSeconds)).header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8)).build());
         JsonObject choice = JsonParser.parseString(raw).getAsJsonObject().getAsJsonArray("choices").get(0).getAsJsonObject();
         if (!"stop".equals(choice.get("finish_reason").getAsString())) throw new IOException("Model response was truncated or did not finish normally");
         return choice.getAsJsonObject("message").get("content").getAsString();
+    }
+
+    private HttpRequest.Builder requestBuilder(String path) {
+        HttpRequest.Builder builder = HttpRequest.newBuilder(endpoint.resolve(path));
+        if (token != null) builder.header("Authorization", "Bearer " + token);
+        return builder;
     }
 
     private String send(HttpRequest request) throws Exception {

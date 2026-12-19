@@ -17,7 +17,7 @@ public final class AiSetupManager implements AutoCloseable {
     public record Card(String id, String name, String description, String ramEstimate, long bytes, String file, String license, String source, boolean installed, String language, String family) {
         public boolean unfiltered() { return AiSpeechStyle.unfiltered(id); }
     }
-    public record Snapshot(boolean canManage, boolean enabled, boolean chatAllowed, boolean busy, boolean reminder, String selected, String storage, String catalog, AiModelDownloader.Progress progress, String runtimeStatus, String runtimeDownload, String message, List<Card> models) {}
+    public record Snapshot(boolean externalRuntime, boolean canManage, boolean enabled, boolean chatAllowed, boolean busy, boolean reminder, String selected, String storage, String catalog, AiModelDownloader.Progress progress, String runtimeStatus, String runtimeDownload, String message, List<Card> models) {}
     public record Change(boolean reload, String message) {}
     private final Path directory;
     private final AiModelDownloader downloader;
@@ -32,6 +32,10 @@ public final class AiSetupManager implements AutoCloseable {
         return submit(() -> {
             try {
                 AiConfig config = AiConfig.load(directory);
+                if (config.externalRuntime) {
+                    return new Snapshot(true, canManage, config.enabled, chatAllowed, false, false, config.modelId,
+                            "", "", downloader.transferProgress(), runtimeStatus, "Externally managed runtime", message, List.of());
+                }
                 AiModelManifest catalog = AiModelManifest.load(directory);
                 var published = AiModelManifest.defaults().models().stream().map(AiModelManifest.Model::id).collect(java.util.stream.Collectors.toSet());
                 List<Card> cards = new ArrayList<>();
@@ -46,14 +50,11 @@ public final class AiSetupManager implements AutoCloseable {
                             model.downloadBytes(), model.file(), model.license(), model.url().substring(0, Math.min(512, model.url().length())), installed, model.locale(), model.familyId()));
                 }
                 String runtimeDownload;
-                if (config.externalRuntime) runtimeDownload = "Externally managed runtime; no native download.";
-                else {
-                    try {
-                        EmbeddedLlamaBridge.requirePlatform();
-                        runtimeDownload = "Bundled " + EmbeddedLlamaBridge.VERSION + "; runs inside Minecraft (native RAM, outside Java heap).";
-                    } catch (IllegalArgumentException error) { runtimeDownload = error.getMessage(); }
-                }
-                return new Snapshot(canManage, config.enabled, chatAllowed, installing || downloader.isDownloading(), config.showSetupReminder, config.modelId,
+                try {
+                    EmbeddedLlamaBridge.requirePlatform();
+                    runtimeDownload = "Bundled " + EmbeddedLlamaBridge.VERSION + "; runs inside Minecraft (native RAM, outside Java heap).";
+                } catch (IllegalArgumentException error) { runtimeDownload = error.getMessage(); }
+                return new Snapshot(false, canManage, config.enabled, chatAllowed, installing || downloader.isDownloading(), config.showSetupReminder, config.modelId,
                         canManage ? directory.resolve("models").toAbsolutePath().normalize().toString() : "Server: config/smart_npc/models/",
                         canManage ? directory.resolve("models.json").toAbsolutePath().normalize().toString() : "Server: config/smart_npc/models.json",
                         downloader.transferProgress(), runtimeStatus, runtimeDownload, message, List.copyOf(cards));
@@ -69,6 +70,14 @@ public final class AiSetupManager implements AutoCloseable {
                 if (action == Action.LEGACY) {
                     config.enabled = false; config.save(directory);
                     return new Change(true, "smart_npc.ai.legacy_active");
+                }
+                if (config.externalRuntime) {
+                    if (action != Action.USE || !config.modelId.equals(id)) {
+                        throw new IllegalArgumentException("Manage the external model in the server ai.json");
+                    }
+                    config.enabled = true;
+                    config.save(directory);
+                    return new Change(true, "smart_npc.ai.model_selected");
                 }
                 AiModelManifest catalog = AiModelManifest.load(directory);
                 AiModelManifest.Model model = catalog.find(id);

@@ -40,12 +40,22 @@ public final class AiChatConfigScreen extends Screen {
         clearWidgets();
         left = Math.max(8, (width - 660) / 2);
         panelWidth = width - left * 2;
+        var state = AiSetupClient.snapshot();
+        if (state != null && state.externalRuntime()) {
+            Button legacy = addRenderableWidget(Button.builder(Component.translatable("smart_npc.ai.legacy_name"),
+                    button -> AiSetupClient.request(AiSetupManager.Action.LEGACY, "")).bounds(left, CARDS_TOP, panelWidth, 20).build());
+            legacy.active = state.canManage() && state.enabled();
+            Button external = addRenderableWidget(Button.builder(Component.literal(state.selected()),
+                    button -> AiSetupClient.request(AiSetupManager.Action.USE, state.selected())).bounds(left, CARDS_TOP + 24, panelWidth, 20).build());
+            external.active = state.canManage() && !state.enabled();
+            addRenderableWidget(Button.builder(Component.translatable("gui.done"), button -> onClose()).bounds(width - left - 80, height - 25, 80, 20).build());
+            return;
+        }
         int cardCount = AiModelTiers.all().size() + 1;
         int availableHeight = Math.max(40, height - CARDS_TOP - 76);
         rowHeight = Math.max(40, Math.min(ROW_HEIGHT, availableHeight / cardCount));
         visibleRows = Math.max(1, Math.min(cardCount, availableHeight / rowHeight));
         scroll = Math.max(0, Math.min(scroll, cardCount - visibleRows));
-        var state = AiSetupClient.snapshot();
         for (int index = scroll; index < Math.min(cardCount, scroll + visibleRows); index++) {
             final int row = index;
             Component name = row == 0 ? Component.translatable("smart_npc.ai.legacy_name") : tierName(AiModelTiers.all().get(row - 1));
@@ -170,7 +180,7 @@ public final class AiChatConfigScreen extends Screen {
         }
         graphics.text(font, font.plainSubstrByWidth(status, panelWidth - (visibleRows < AiModelTiers.all().size() + 1 ? 52 : 0)), left, 29, 0xFFDDDDAA);
         if (state != null) {
-            graphics.text(font, font.plainSubstrByWidth(Component.translatable("smart_npc.ai.storage", state.storage()).getString(), panelWidth), left, height - 76, 0xFFAAAAAA);
+            if (!state.externalRuntime()) graphics.text(font, font.plainSubstrByWidth(Component.translatable("smart_npc.ai.storage", state.storage()).getString(), panelWidth), left, height - 76, 0xFFAAAAAA);
             if (state.busy()) drawProgress(graphics, state.progress());
             String message = !AiSetupClient.error().isEmpty() ? AiSetupClient.error() : !state.chatAllowed() ? Component.translatable("smart_npc.ai.chat_disabled").getString() : Component.translatable(state.message()).getString();
             if (message.isEmpty() && !state.busy() && state.runtimeStatus().startsWith("smart_npc.ai.")) message = Component.translatable(state.runtimeStatus()).getString();

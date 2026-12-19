@@ -198,7 +198,7 @@ public final class AiChatService {
             Path directory = Platform.getConfigFolder().resolve("smart_npc");
             // Validate before teardown so a malformed reload cannot lose the predecessor barrier.
             AiConfig configuration = AiConfig.load(directory);
-            AiModelManifest.load(directory); // Editable model release catalog; native runtime is bundled.
+            if (!configuration.externalRuntime) AiModelManifest.load(directory);
             AiChatService service = new AiChatService(server, directory, configuration);
             if (previous != null) service.speechVariety = previous.speechVariety;
             if (previous != null) service.speechTone = previous.speechTone;
@@ -285,7 +285,7 @@ public final class AiChatService {
         return message.substring(0, Math.min(300, message.length()));
     }
     public void onPlayerJoin(ServerPlayer player) {
-        if (!config.showSetupReminder || !SmartNpcConfig.TURN_ON_NPC_CHAT.get() || ready()) return;
+        if (config.externalRuntime || !config.showSetupReminder || !SmartNpcConfig.TURN_ON_NPC_CHAT.get() || ready()) return;
         setup.state(canManageSettings(player), true, status(), "").whenComplete((snapshot, error) -> server.execute(() -> {
             if (error != null || get(server) != this || server.getPlayerList().getPlayer(player.getUUID()) != player
                     || snapshot.models().stream().anyMatch(AiSetupManager.Card::installed)) return;

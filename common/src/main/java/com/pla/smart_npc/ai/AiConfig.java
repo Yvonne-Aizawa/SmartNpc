@@ -38,8 +38,10 @@ public final class AiConfig {
     public String modelId = "qwen2.5-0.5b-en_us";
     public String modelLanguage = "en_us";
     public String modelFile = "en_us_smartnpc-qwen2.5-0.5b-instruct-Q4_K_M.gguf";
-    /** Set true only to connect to a separately managed localhost llama-server. */
+    /** Set true only to connect to a separately managed OpenAI-compatible server. */
     public boolean externalRuntime = false;
+    public boolean allowRemoteEndpoint = false;
+    public String bearerTokenEnv = "";
     /** Historical setting retained for config compatibility; never executed by the mod. */
     public String executable = "";
     public int contextSize = 2048;
@@ -88,13 +90,34 @@ public final class AiConfig {
     }
 
     public void validate() {
-        URI uri = URI.create(endpoint);
-        if (!"http".equals(uri.getScheme()) || !List.of("127.0.0.1", "[::1]").contains(uri.getHost())
-                || uri.getPort() < 1024 || uri.getPort() > 65535 || uri.getUserInfo() != null
-                || uri.getQuery() != null || uri.getFragment() != null || !(uri.getPath().isEmpty() || "/".equals(uri.getPath()))) {
-            throw new IllegalArgumentException("endpoint must be an HTTP numeric loopback address with a port (1024-65535)");
+        URI uri;
+        try {
+            uri = URI.create(endpoint);
+        } catch (IllegalArgumentException | NullPointerException error) {
+            throw new IllegalArgumentException("Invalid inference endpoint");
         }
-        if (modelId == null || !modelId.matches("[a-zA-Z0-9._-]{1,80}")) throw new IllegalArgumentException("Invalid modelId");
+        boolean https = "https".equalsIgnoreCase(uri.getScheme());
+        if (uri.getHost() == null || !(https || "http".equalsIgnoreCase(uri.getScheme()))
+                || uri.getRawUserInfo() != null || uri.getRawQuery() != null || uri.getRawFragment() != null
+                || !(uri.getRawPath().isEmpty() || "/".equals(uri.getRawPath()))
+                || uri.getRawAuthority().endsWith(":") || uri.getPort() == 0 || uri.getPort() > 65535) {
+            throw new IllegalArgumentException("endpoint must be an HTTP or HTTPS origin");
+        }
+        boolean loopback = List.of("127.0.0.1", "[::1]").contains(uri.getHost());
+        if (!externalRuntime && (https || uri.getPort() < 1024)) {
+            throw new IllegalArgumentException("Embedded runtime requires an HTTP loopback endpoint with a port from 1024 to 65535");
+        }
+        if (!loopback && !(externalRuntime && allowRemoteEndpoint)) {
+            throw new IllegalArgumentException("Non-loopback inference requires externalRuntime and allowRemoteEndpoint");
+        }
+        if (bearerTokenEnv == null || !(bearerTokenEnv.isEmpty() || bearerTokenEnv.matches("[A-Za-z_][A-Za-z0-9_]{0,127}"))) {
+            throw new IllegalArgumentException("bearerTokenEnv must be an environment variable name");
+        }
+        if (!loopback && !bearerTokenEnv.isEmpty() && !https) {
+            throw new IllegalArgumentException("Authenticated remote inference requires HTTPS");
+        }
+        String idPattern = externalRuntime ? "[a-zA-Z0-9._-]+(:[a-zA-Z0-9._-]+)?" : "[a-zA-Z0-9._-]+";
+        if (modelId == null || modelId.length() > 80 || !modelId.matches(idPattern)) throw new IllegalArgumentException("Invalid modelId");
         if (!List.of("en_us", "zh_cn", "vi_vn").contains(modelLanguage)) throw new IllegalArgumentException("Only English, Chinese and Vietnamese model releases are supported");
         if (giftItems != null && giftItems.stream().anyMatch(item -> item == null || !(item.equals("*") || item.matches("[a-z0-9_.-]+:[a-z0-9_./-]+")))) throw new IllegalArgumentException("giftItems must contain item IDs or '*'");
         AiModelManifest.validateFileName(modelFile);
